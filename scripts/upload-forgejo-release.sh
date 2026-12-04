@@ -13,6 +13,8 @@ METADATA_FILE=""
 PLATFORMS_FILTER=""
 PUBLISH=0
 DRY_RUN=0
+TRIGGER_CORP=0
+WAIT_CI=0
 PRERELEASE_OVERRIDE=""
 MODE=""
 FILES=()
@@ -39,6 +41,8 @@ Options:
   --prerelease               Mark release as prerelease (auto true for beta/nightly, false for release)
   --no-prerelease            Force prerelease=false
   --publish                  Publish draft release after verifying all expected assets are uploaded
+  --trigger-corp             After --publish succeeds, trigger Jenkins corp publish via trigger-ci.sh
+  --wait-ci                  When used with --trigger-corp, wait for Jenkins build completion
   --dry-run                  Validate inputs and print planned Forgejo release & asset uploads without calling API
   -h, --help                 Show this help
 
@@ -110,6 +114,8 @@ while [[ $# -gt 0 ]]; do
     --prerelease) PRERELEASE_OVERRIDE="true"; shift ;;
     --no-prerelease) PRERELEASE_OVERRIDE="false"; shift ;;
     --publish) PUBLISH=1; shift ;;
+    --trigger-corp) TRIGGER_CORP=1; shift ;;
+    --wait-ci) WAIT_CI=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -123,6 +129,11 @@ done
 if [[ -z "${TAG}" ]]; then
   echo "ERROR: Release tag is required (pass <tag> or --tag <tag>)." >&2
   usage >&2
+  exit 2
+fi
+
+if [[ "${TRIGGER_CORP}" -eq 1 && "${PUBLISH}" -ne 1 ]]; then
+  echo "ERROR: --trigger-corp requires --publish (CI pulls published Forgejo releases without FORGEJO_TOKEN)." >&2
   exit 2
 fi
 
@@ -393,6 +404,11 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     size="$(wc -c < "${filepath}" | tr -d '[:space:]')"
     echo "  - $(basename "${filepath}") (${size} bytes) <- ${filepath}"
   done
+  if [[ "${TRIGGER_CORP}" -eq 1 ]]; then
+    TRIGGER_ARGS=(--target corp --channel "${CHANNEL}" --tag "${TAG}" --action publish --local-dry-run)
+    [[ "${WAIT_CI}" -eq 1 ]] && TRIGGER_ARGS+=(--wait)
+    "${SCRIPT_DIR}/trigger-ci.sh" "${TRIGGER_ARGS[@]}"
+  fi
   exit 0
 fi
 
@@ -565,3 +581,9 @@ if publish_flag:
 updated = request_json("PATCH", f"{api_base}/releases/{rid}", patch_payload)
 print(f"[forgejo] Release {updated.get('tag_name')} updated (draft={updated.get('draft')}, prerelease={updated.get('prerelease')}, assets={len(asset_map)})")
 PY
+
+if [[ "${TRIGGER_CORP}" -eq 1 ]]; then
+  TRIGGER_ARGS=(--target corp --channel "${CHANNEL}" --tag "${TAG}" --action publish)
+  [[ "${WAIT_CI}" -eq 1 ]] && TRIGGER_ARGS+=(--wait)
+  "${SCRIPT_DIR}/trigger-ci.sh" "${TRIGGER_ARGS[@]}"
+fi
