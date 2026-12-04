@@ -31,7 +31,7 @@ if [[ -f "${JENKINS_ENV_FILE}" ]]; then
 fi
 
 JENKINS_URL="${JENKINS_URL:-https://ci.linakesi.com}"
-JENKINS_JOB="${JENKINS_JOB:-lzc-browser-release}"
+JENKINS_JOB="${JENKINS_JOB:-lzc-browser}"
 TARGET="corp"
 CHANNEL="nightly"
 ACTION="publish"
@@ -50,7 +50,7 @@ usage() {
 Usage:
   scripts/trigger-ci.sh [options]
 
-Trigger the Jenkins release job (https://ci.linakesi.com/job/lzc-browser-release)
+Trigger the Jenkins release job (https://ci.linakesi.com/job/lzc-browser)
 for internal corp testing. Automated triggers are locked to --target corp by default;
 public cos releases should be triggered manually in the Jenkins UI (unless --allow-cos is passed).
 
@@ -68,7 +68,7 @@ Options:
   --wait                       Wait for Jenkins queue & build completion (requires JENKINS_USER + JENKINS_API_TOKEN)
   --wait-timeout <sec>         Max seconds to wait when --wait is set (default: 900)
   --jenkins-url <url>          Jenkins base URL (default: https://ci.linakesi.com)
-  --job <name>                 Jenkins job name (default: lzc-browser-release)
+  --job <name>                 Jenkins job name (default: lzc-browser)
   --local-dry-run              Print planned Jenkins request without making HTTP calls
   -h, --help                   Show this help
 
