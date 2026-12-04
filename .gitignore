@@ -1,0 +1,9 @@
+.tmp/
+dist/
+*.tmp
+*.key
+*.jks
+*.keystore
+*.p12
+*.pem
+android-keystore.env
