@@ -7,61 +7,89 @@ pipeline {
     }
 
     parameters {
-        string(name: 'AGENT_LABEL', defaultValue: 'office-189', description: 'Jenkins agent/role label (e.g. office-189 or office-release)')
-        choice(name: 'TARGET', choices: ['corp', 'cos'], description: 'Publish target: corp (internal) or cos (public CDN)')
-        choice(name: 'ACTION', choices: ['publish', 'stage', 'promote'], description: 'publish: stage + latest; stage: releases/ only; promote: resign & swap latest/')
-        choice(name: 'CHANNEL', choices: ['auto', 'nightly', 'beta', 'release'], description: 'Release channel (auto detects from lzc-v* tag)')
-        string(name: 'RELEASE_TAG', defaultValue: '', description: 'Forgejo release tag (e.g. lzc-v1.0.0-nightly.20261204)')
-        string(name: 'VERSION', defaultValue: '', description: 'Version X.Y.Z (auto-detected from RELEASE_TAG/metadata if empty; required for promote)')
-        string(name: 'PLATFORMS', defaultValue: 'all', description: 'all or comma-separated platforms (e.g. linux-x64,android-arm64)')
-        string(name: 'ROLLOUT_PERCENT', defaultValue: '100', description: 'Rollout percentage 0..100')
-        string(name: 'MIN_REQUIRED_VERSION', defaultValue: '', description: 'Optional minimum required version for mandatory update')
-        booleanParam(name: 'CLEAR_MIN_REQUIRED_VERSION', defaultValue: false, description: 'Promote only: clear minRequiredVersion')
-        string(name: 'NOTES_ZH', defaultValue: '', description: 'Optional Chinese release notes')
-        string(name: 'NOTES_EN', defaultValue: '', description: 'Optional English release notes')
-        booleanParam(name: 'DRY_RUN', defaultValue: false, description: 'Dry run without mutating target or refreshing CDN')
-        string(name: 'LZC_CORP_SSH_DEST', defaultValue: '', description: 'Optional override for corp SSH dest (default: root@192.168.1.189)')
-        string(name: 'LZC_CORP_SSH_PORT', defaultValue: '', description: 'Optional override for corp SSH port (default: 2022)')
-        string(name: 'LZC_CORP_REMOTE_DIR', defaultValue: '', description: 'Optional override for corp remote dir (default: /mnt/dl/lzc-browser)')
+        choice(
+            name: 'TARGET',
+            choices: ['内网测试 (corp)', '公网正式 (cos)'],
+            description: '发布目标：内网测试 (http://dl.corp.linakesi.cn/lzc-browser) 或公网正式 (https://dl.lazycat.cloud/lzc-browser)'
+        )
+        choice(
+            name: 'CHANNEL',
+            choices: ['nightly', 'beta', 'release'],
+            description: '发布渠道（若手动填写了指定 Tag，则自动以 Tag 中的渠道为准）'
+        )
+        choice(
+            name: 'ACTION',
+            choices: [
+                '完整发布 (上传包并立即生效)',
+                '调整灰度或回滚 (仅切更新指针)',
+                '仅上传暂存 (不对外生效)'
+            ],
+            description: 'publish: 传包并生效；promote: 仅改灰度/强更或回滚指针；stage: 仅传包不对外生效'
+        )
+        choice(
+            name: 'VERSION_SELECT',
+            choices: [
+                '最新版 (自动拉取该渠道最新 Release)',
+                '上一版 (回滚到上一个已发布版本)'
+            ],
+            description: '当下方「指定 Tag」留空时自动从 Forgejo 拉取对应版本'
+        )
+        string(
+            name: 'ROLLOUT_PERCENT',
+            defaultValue: '100',
+            description: '灰度比例 0..100（100=全量推送；0=仅手动检查更新可测/线上止血；10/50=按比例放量）'
+        )
+        string(
+            name: 'RELEASE_TAG',
+            defaultValue: '',
+            description: '指定 Tag（可选，留空则按上方版本选择自动获取；例：lzc-v1.0.0-nightly.20261204）'
+        )
+        booleanParam(
+            name: 'DRY_RUN',
+            defaultValue: false,
+            description: '仅预演（不写入服务器，也不刷新 CDN）'
+        )
     }
 
     environment {
+        AGENT_LABEL      = 'office-189'
         RELEASE_REPO_URL = 'http://kompiler.lan:3000/xxnuo/lzc-browser-release'
     }
 
     stages {
         stage('Sync Release Repo & Execute') {
-            agent { label "${params.AGENT_LABEL ?: 'office-189'}" }
+            agent { label "${env.AGENT_LABEL}" }
             steps {
                 script {
-                    if (params.ACTION != 'promote' && !(params.RELEASE_TAG?.trim())) {
-                        echo "Parameters registered successfully. Please run 'Build with Parameters' and specify RELEASE_TAG."
-                        return
+                    def target = params.TARGET.contains('(cos)') ? 'cos' : 'corp'
+                    def action = 'publish'
+                    if (params.ACTION.contains('灰度') || params.ACTION.contains('回滚') || params.ACTION.contains('promote')) {
+                        action = 'promote'
+                    } else if (params.ACTION.contains('暂存') || params.ACTION.contains('stage')) {
+                        action = 'stage'
                     }
-                    if (params.ACTION == 'promote' && !(params.VERSION?.trim())) {
-                        error "VERSION is required when ACTION=promote."
-                    }
+                    def versionSelect = (params.VERSION_SELECT.contains('上一版') || params.VERSION_SELECT.contains('prev')) ? 'prev' : 'latest'
+                    def rawTag = (params.RELEASE_TAG ?: '').trim()
+                    def channel = rawTag ? 'auto' : params.CHANNEL
+                    def rollout = (params.ROLLOUT_PERCENT ?: '100').trim()
 
                     def creds = [
                         string(credentialsId: 'LZC_BROWSER_UPDATE_SIGNING_KEY', variable: 'LZC_BROWSER_UPDATE_SIGNING_KEY')
                     ]
-                    if (params.TARGET == 'cos') {
+                    if (target == 'cos') {
                         creds << string(credentialsId: 'TESTFLIGHT_API_TOKEN', variable: 'TESTFLIGHT_API_TOKEN')
                     }
 
-                    def extraEnv = []
-                    if (params.LZC_CORP_SSH_DEST?.trim()) {
-                        extraEnv << "LZC_CORP_SSH_DEST=${params.LZC_CORP_SSH_DEST.trim()}"
-                    }
-                    if (params.LZC_CORP_SSH_PORT?.trim()) {
-                        extraEnv << "LZC_CORP_SSH_PORT=${params.LZC_CORP_SSH_PORT.trim()}"
-                    }
-                    if (params.LZC_CORP_REMOTE_DIR?.trim()) {
-                        extraEnv << "LZC_CORP_REMOTE_DIR=${params.LZC_CORP_REMOTE_DIR.trim()}"
-                    }
-
                     withCredentials(creds) {
-                        withEnv(extraEnv) {
+                        withEnv([
+                            "TARGET=${target}",
+                            "ACTION=${action}",
+                            "CHANNEL=${channel}",
+                            "VERSION_SELECT=${versionSelect}",
+                            "RELEASE_TAG=${rawTag}",
+                            "ROLLOUT_PERCENT=${rollout}",
+                            "DRY_RUN=${params.DRY_RUN}"
+                        ]) {
                             sh '''#!/usr/bin/env bash
 set -euo pipefail
 REPO_DIR="${WORKSPACE}/lzc-browser-release"

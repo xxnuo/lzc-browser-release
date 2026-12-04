@@ -7,6 +7,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TARGET="${TARGET:-corp}"
 ACTION="${ACTION:-publish}"
 CHANNEL="${CHANNEL:-auto}"
+VERSION_SELECT="${VERSION_SELECT:-latest}"
 RELEASE_TAG="${RELEASE_TAG:-}"
 VERSION="${VERSION:-}"
 PLATFORMS="${PLATFORMS:-all}"
@@ -30,6 +31,7 @@ Unified CI release entrypoint driven by environment variables (Jenkins or local)
   TARGET                       corp | cos (default: corp)
   ACTION                       publish | stage | promote (default: publish)
   CHANNEL                      auto | release | beta | nightly (default: auto)
+  VERSION_SELECT               latest | prev (auto-select tag from Forgejo when RELEASE_TAG/VERSION empty; default: latest)
   RELEASE_TAG                  Forgejo release tag (e.g. lzc-v1.0.0, lzc-v1.0.0-nightly.20261204)
   VERSION                      Version X.Y.Z (auto-detected from RELEASE_TAG or metadata if empty)
   PLATFORMS                    "all" or comma-separated list (default: all)
@@ -96,6 +98,14 @@ case "${ACTION}" in
     ;;
 esac
 
+case "${VERSION_SELECT}" in
+  latest|prev) ;;
+  *)
+    echo "ERROR: Invalid VERSION_SELECT '${VERSION_SELECT}', expected latest|prev." >&2
+    exit 2
+    ;;
+esac
+
 CHANNEL="$(normalize_channel "${CHANNEL}")"
 RELEASE_REPO_URL="${RELEASE_REPO_URL%.git}"
 RELEASE_REPO_URL="${RELEASE_REPO_URL%/}"
@@ -108,6 +118,127 @@ if [[ -z "${RELEASE_TAG}" ]]; then
   elif [[ "${RAW_REF}" == lzc-v* ]]; then
     RELEASE_TAG="${RAW_REF}"
   fi
+fi
+
+# Auto-resolve RELEASE_TAG from Forgejo releases when both RELEASE_TAG and VERSION are empty.
+if [[ -z "${RELEASE_TAG}" && -z "${VERSION}" ]] && ! is_true "${USE_WORKSPACE_DIST}"; then
+  RELEASE_TAG="$(python3 - "${RELEASE_REPO_URL}" "${CHANNEL}" "${VERSION_SELECT}" <<'PY'
+import base64
+import json
+import os
+import pathlib
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+repo_url, channel, version_select = sys.argv[1:4]
+
+
+def resolve_optional_auth_header(url_str: str) -> str:
+    env_tok = (os.environ.get("FORGEJO_TOKEN") or "").strip()
+    if env_tok:
+        return f"token {env_tok}"
+    creds = pathlib.Path.home() / ".git-credentials"
+    if not creds.is_file():
+        return ""
+    parsed = urllib.parse.urlparse(url_str)
+    for raw in creds.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        p = urllib.parse.urlparse(line)
+        if p.scheme == parsed.scheme and p.hostname == parsed.hostname and (p.port or "") == (parsed.port or ""):
+            if p.username and p.password:
+                tok = urllib.parse.unquote(p.password)
+                if re.fullmatch(r"[0-9a-fA-F]{40}", tok):
+                    return f"token {tok}"
+                user = urllib.parse.unquote(p.username)
+                basic = base64.b64encode(f"{user}:{tok}".encode("utf-8")).decode("ascii")
+                return f"Basic {basic}"
+    return ""
+
+
+parsed_repo = urllib.parse.urlparse(repo_url.rstrip("/"))
+repo_path = parsed_repo.path.strip("/")
+if repo_path.endswith(".git"):
+    repo_path = repo_path[:-4]
+api_base = f"{parsed_repo.scheme}://{parsed_repo.netloc}/api/v1/repos/{repo_path}"
+auth_header = resolve_optional_auth_header(repo_url)
+
+patterns = {
+    "nightly": re.compile(r"^lzc-v(\d+\.\d+\.\d+)-nightly\..+$"),
+    "beta": re.compile(r"^lzc-v(\d+\.\d+\.\d+)-beta\..+$"),
+    "release": re.compile(r"^lzc-v(\d+\.\d+\.\d+)$"),
+}
+
+def match_channel_tag(tag_name: str):
+    if channel == "auto":
+        for pat in patterns.values():
+            m = pat.match(tag_name)
+            if m:
+                return m.group(1)
+        return None
+    m = patterns[channel].match(tag_name)
+    return m.group(1) if m else None
+
+
+matched = []
+page = 1
+while True:
+    req_url = f"{api_base}/releases?limit=50&page={page}"
+    headers = {"Accept": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(req_url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            items = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        raise SystemExit(f"ERROR: Forgejo releases query failed ({e.code}): {body}")
+    if not items:
+        break
+    for item in items:
+        if item.get("draft"):
+            continue
+        tag = str(item.get("tag_name") or "").strip()
+        ver = match_channel_tag(tag)
+        if not ver:
+            continue
+        ts = str(item.get("published_at") or item.get("created_at") or "")
+        rid = int(item.get("id") or 0)
+        matched.append((ts, rid, tag, ver))
+    if len(items) < 50:
+        break
+    page += 1
+
+matched.sort(key=lambda x: (x[0], x[1]), reverse=True)
+if not matched:
+    raise SystemExit(
+        f"ERROR: No published Forgejo releases found for channel '{channel}' at {repo_url}."
+    )
+
+recent = ", ".join(x[2] for x in matched[:5])
+print(f"[ci-release] Recent '{channel}' releases on Forgejo: {recent}", file=sys.stderr)
+
+if version_select == "latest":
+    chosen = matched[0][2]
+else:
+    if len(matched) < 2:
+        raise SystemExit(
+            f"ERROR: VERSION_SELECT=prev requires at least 2 published '{channel}' releases on Forgejo, "
+            f"but only {len(matched)} found ({matched[0][2]})."
+        )
+    latest_ver = matched[0][3]
+    diff_ver = next((x[2] for x in matched[1:] if x[3] != latest_ver), None)
+    chosen = diff_ver if diff_ver else matched[1][2]
+
+print(f"[ci-release] Auto-selected {version_select} tag: {chosen}", file=sys.stderr)
+print(chosen)
+PY
+)"
 fi
 
 # Auto-detect CHANNEL and VERSION from RELEASE_TAG when present.
@@ -201,6 +332,7 @@ echo "[ci-release] Configuration:"
 echo "  TARGET:      ${TARGET}"
 echo "  ACTION:      ${ACTION}"
 echo "  CHANNEL:     ${CHANNEL}"
+echo "  VER_SELECT:  ${VERSION_SELECT}"
 echo "  VERSION:     ${VERSION:-"(from metadata)"}"
 echo "  RELEASE_TAG: ${RELEASE_TAG:-"(none)"}"
 echo "  PLATFORMS:   ${PLATFORMS}"
