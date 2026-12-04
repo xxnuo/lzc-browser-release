@@ -4,13 +4,13 @@ Self-contained release tooling, public Ed25519 verification key, Jenkins bootstr
 
 > **Key Management**: This repository contains **ZERO private keys**.
 > - Private signing material (`lzc-update-ed25519.key`, `lzc-browser-release.jks`, `android-keystore.env`) lives in the private repository `http://kompiler.lan:3000/xxnuo/lzc-browser-keys.git`.
-> - Jenkins injects the Ed25519 signing key via Secret Text credential `LZC_BROWSER_UPDATE_SIGNING_KEY` (mapped to env var `LZC_UPDATE_SIGNING_KEY`, plus `TESTFLIGHT_API_TOKEN` when `TARGET=cos`).
+> - Jenkins injects the Ed25519 signing key via Secret Text credential / env var `LZC_BROWSER_UPDATE_SIGNING_KEY` (plus `TESTFLIGHT_API_TOKEN` when `TARGET=cos`).
 
 ## Layout
 
 - `keys/`: Public Ed25519 verification key (`lzc-update-ed25519.pub`) and public fingerprints (see `keys/README.md`).
 - `scripts/`:
-  - `ci-release.sh`: Unified CI release entrypoint (requires `LZC_UPDATE_SIGNING_KEY`, downloads Forgejo release assets, verifies `SHA256SUMS`, builds `lzc-manifest-tool` offline, runs publish/stage/promote, performs post-publish verification).
+  - `ci-release.sh`: Unified CI release entrypoint (requires `LZC_BROWSER_UPDATE_SIGNING_KEY`, downloads Forgejo release assets, verifies `SHA256SUMS`, builds `lzc-manifest-tool` offline, runs publish/stage/promote, performs post-publish verification).
   - `publish-lzc-update.sh`: Signs manifests and uploads artifacts to `corp` (local direct write when `REMOTE_DIR` is locally writable, else `scp`/`ssh`) or `cos` (Tencent COS + CDN refresh).
   - `promote-lzc-update.sh`: Re-signs and atomically swaps `latest/<channel>/<platform>.json` for staged rollout, mandatory update, or rollback.
   - `upload-forgejo-release.sh`: Uploads local build artifacts from `dist/release` to a Forgejo Release on this repository.

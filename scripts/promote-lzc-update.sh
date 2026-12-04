@@ -16,7 +16,7 @@ MIN_REQUIRED_VERSION=""
 CLEAR_MIN_REQUIRED=0
 URL_OVERRIDE=""
 NOTES_OVERRIDE=""
-PRIVKEY="${LZC_UPDATE_SIGNING_KEY:-}"
+PRIVKEY="${LZC_BROWSER_UPDATE_SIGNING_KEY:-}"
 PUBKEY="${LZC_UPDATE_PUBKEY:-}"
 BASE_URL=""
 COS_BUCKET="${LZC_COS_BUCKET:-cos://lzc-download-1301583638/lzc-browser}"
@@ -57,7 +57,7 @@ Options:
   --clear-min-required-version     Clear minRequiredVersion
   --url <url>                      Override package.url (single platform only)
   --notes <text>                   Override release notes text
-  --privkey <b64|path>             Ed25519 private key base64 or file path (default: $LZC_UPDATE_SIGNING_KEY or keys/lzc-update-ed25519.key)
+  --privkey <b64|path>             Ed25519 private key base64 or file path (default: $LZC_BROWSER_UPDATE_SIGNING_KEY or keys/lzc-update-ed25519.key)
   --pubkey <b64|path>              Ed25519 public key(s) for verify (default: $LZC_UPDATE_PUBKEY, keys/lzc-update-ed25519.pub, or derived from privkey)
   --base-url <url>                 Download base URL (default: https://dl.lazycat.cloud/lzc-browser for cos; http://dl.corp.linakesi.cn/lzc-browser for corp)
   --cos-bucket <cos://...>         COS target prefix (default: cos://lzc-download-1301583638/lzc-browser)

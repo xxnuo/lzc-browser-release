@@ -18,7 +18,7 @@ NOTES_EN="${NOTES_EN:-}"
 DRY_RUN="${DRY_RUN:-false}"
 USE_WORKSPACE_DIST="${USE_WORKSPACE_DIST:-false}"
 RELEASE_REPO_URL="${RELEASE_REPO_URL:-http://kompiler.lan:3000/xxnuo/lzc-browser-release}"
-LZC_UPDATE_SIGNING_KEY="${LZC_UPDATE_SIGNING_KEY:-}"
+LZC_BROWSER_UPDATE_SIGNING_KEY="${LZC_BROWSER_UPDATE_SIGNING_KEY:-}"
 LZC_UPDATE_PUBKEY="${LZC_UPDATE_PUBKEY:-}"
 
 usage() {
@@ -43,7 +43,7 @@ Unified CI release entrypoint driven by environment variables (Jenkins or local)
   RELEASE_REPO_URL             Forgejo release repo URL (default: http://kompiler.lan:3000/xxnuo/lzc-browser-release)
   FORGEJO_TOKEN                Optional Forgejo API token (not required for published releases; falls back to ~/.git-credentials)
   TESTFLIGHT_API_TOKEN         Optional CDN refresh token for TARGET=cos
-  LZC_UPDATE_SIGNING_KEY       REQUIRED Ed25519 privkey (raw base64 or file path; injected via Jenkins credential)
+  LZC_BROWSER_UPDATE_SIGNING_KEY REQUIRED Ed25519 privkey (raw base64 or file path; injected via Jenkins credential)
   LZC_UPDATE_PUBKEY            Optional Ed25519 pubkey path/b64 (default: keys/lzc-update-ed25519.pub)
   LZC_CORP_SSH_DEST            Optional corp SSH target override (default: root@192.168.1.189)
   LZC_CORP_SSH_PORT            Optional corp SSH port override (default: 2022)
@@ -132,14 +132,14 @@ if [[ -z "${RELEASE_TAG}" && -n "${VERSION}" && "${CHANNEL}" == "release" ]]; th
   RELEASE_TAG="lzc-v${VERSION}"
 fi
 
-# Require LZC_UPDATE_SIGNING_KEY explicitly (raw base64 or file path).
+# Require LZC_BROWSER_UPDATE_SIGNING_KEY explicitly (raw base64 or file path).
 # Private keys are NEVER stored in lzc-browser-release; Jenkins injects this via withCredentials.
-RAW_PRIVKEY="${LZC_UPDATE_SIGNING_KEY}"
+RAW_PRIVKEY="${LZC_BROWSER_UPDATE_SIGNING_KEY}"
 if [[ -z "${RAW_PRIVKEY}" ]]; then
   cat >&2 <<'EOF'
-ERROR: LZC_UPDATE_SIGNING_KEY is required (raw Ed25519 base64 private key or path to key file).
-  - In Jenkins: configure Secret Text credential 'LZC_UPDATE_SIGNING_KEY' (contents of keys/lzc-update-ed25519.key from private lzc-browser-keys.git).
-  - Locally:    export LZC_UPDATE_SIGNING_KEY=/path/to/keys/lzc-update-ed25519.key
+ERROR: LZC_BROWSER_UPDATE_SIGNING_KEY is required (raw Ed25519 base64 private key or path to key file).
+  - In Jenkins: configure Secret Text credential 'LZC_BROWSER_UPDATE_SIGNING_KEY' (contents of keys/lzc-update-ed25519.key from private lzc-browser-keys.git).
+  - Locally:    export LZC_BROWSER_UPDATE_SIGNING_KEY=/path/to/keys/lzc-update-ed25519.key
 EOF
   exit 1
 fi

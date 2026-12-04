@@ -8,7 +8,7 @@ This directory contains **ONLY public verification material** safe for the relea
 > git clone http://kompiler.lan:3000/xxnuo/lzc-browser-keys.git keys
 > ```
 >
-> In Jenkins (`https://ci.linakesi.com/`), the Ed25519 update signing key is injected at runtime via Secret Text credential `LZC_BROWSER_UPDATE_SIGNING_KEY` (mapped to env var `LZC_UPDATE_SIGNING_KEY`).
+> In Jenkins (`https://ci.linakesi.com/`), the Ed25519 update signing key is injected at runtime via Secret Text credential / env var `LZC_BROWSER_UPDATE_SIGNING_KEY`.
 
 ## Ed25519 Update Verification Public Key
 
