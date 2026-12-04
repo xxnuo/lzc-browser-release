@@ -157,12 +157,14 @@ run_python() {
   fi
 }
 
+FORGEJO_AUTH_HEADER=""
 resolve_token() {
   if [[ -n "${FORGEJO_TOKEN:-}" ]]; then
+    FORGEJO_AUTH_HEADER="token ${FORGEJO_TOKEN}"
     return 0
   fi
-  FORGEJO_TOKEN="$(run_python - "${RELEASE_REPO_URL}" <<'PY'
-import pathlib, sys, urllib.parse
+  FORGEJO_AUTH_HEADER="$(run_python - "${RELEASE_REPO_URL}" <<'PY'
+import base64, pathlib, sys, urllib.parse
 
 repo_url = urllib.parse.urlparse(sys.argv[1])
 target_netloc = repo_url.netloc
@@ -180,12 +182,19 @@ for raw in creds.read_text(encoding="utf-8").splitlines():
     cred_host = cred_netloc.rsplit(":", 1)[0] if ":" in cred_netloc else cred_netloc
     if cred_netloc == target_netloc or cred_host == target_host:
         if parsed.password:
-            sys.stdout.write(urllib.parse.unquote(parsed.password))
+            user = urllib.parse.unquote(parsed.username or "")
+            pw = urllib.parse.unquote(parsed.password)
+            is_pat = len(pw) == 40 and all(c in "0123456789abcdef" for c in pw.lower())
+            if user and not is_pat:
+                b64 = base64.b64encode(f"{user}:{pw}".encode("utf-8")).decode("ascii")
+                sys.stdout.write(f"Basic {b64}")
+            else:
+                sys.stdout.write(f"token {pw}")
             sys.exit(0)
 sys.exit(1)
 PY
   )" || true
-  if [[ -z "${FORGEJO_TOKEN:-}" ]]; then
+  if [[ -z "${FORGEJO_AUTH_HEADER}" ]]; then
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       echo "[dry-run][warn] FORGEJO_TOKEN not set and no matching credential in ~/.git-credentials (ignored in dry-run)." >&2
       return 0
@@ -387,13 +396,12 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-RELEASE_JSON="$(FORGEJO_TOKEN="${FORGEJO_TOKEN}" run_python - "${API_BASE}" "${TAG}" "${TARGET_COMMITISH}" "${PRERELEASE}" <<'PY'
+RELEASE_JSON="$(FORGEJO_AUTH_HEADER="${FORGEJO_AUTH_HEADER}" run_python - "${API_BASE}" "${TAG}" "${TARGET_COMMITISH}" "${PRERELEASE}" <<'PY'
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 
 api_base, tag, commitish, prerelease_str = sys.argv[1:5]
 prerelease = prerelease_str.lower() == "true"
-token = os.environ["FORGEJO_TOKEN"]
-headers = {"Authorization": f"token {token}", "Accept": "application/json"}
+headers = {"Authorization": os.environ["FORGEJO_AUTH_HEADER"], "Accept": "application/json"}
 
 def request_json(method, url, payload=None):
     data = None if payload is None else json.dumps(payload).encode()
@@ -447,12 +455,12 @@ PY
 RELEASE_ID="$(run_python -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "${RELEASE_JSON}")"
 echo "[forgejo] Target release: ${TAG} (id=${RELEASE_ID}, channel=${CHANNEL}, prerelease=${PRERELEASE})"
 
-EXISTING_ASSETS_JSON="$(FORGEJO_TOKEN="${FORGEJO_TOKEN}" run_python - "${API_BASE}" "${RELEASE_ID}" <<'PY'
+EXISTING_ASSETS_JSON="$(FORGEJO_AUTH_HEADER="${FORGEJO_AUTH_HEADER}" run_python - "${API_BASE}" "${RELEASE_ID}" <<'PY'
 import os, sys, urllib.request
 api_base, rid = sys.argv[1:3]
 req = urllib.request.Request(
     f"{api_base}/releases/{rid}/assets",
-    headers={"Authorization": f"token {os.environ['FORGEJO_TOKEN']}", "Accept": "application/json"},
+    headers={"Authorization": os.environ["FORGEJO_AUTH_HEADER"], "Accept": "application/json"},
 )
 with urllib.request.urlopen(req, timeout=30) as resp:
     sys.stdout.write(resp.read().decode())
@@ -474,12 +482,12 @@ PY
   )"
   if [[ -n "${old_id}" ]]; then
     echo "[forgejo] Deleting existing asset ${filename} (id=${old_id})..."
-    FORGEJO_TOKEN="${FORGEJO_TOKEN}" run_python - "${API_BASE}" "${RELEASE_ID}" "${old_id}" <<'PY'
+    FORGEJO_AUTH_HEADER="${FORGEJO_AUTH_HEADER}" run_python - "${API_BASE}" "${RELEASE_ID}" "${old_id}" <<'PY'
 import os, sys, urllib.request
 api_base, rid, aid = sys.argv[1:4]
 req = urllib.request.Request(
     f"{api_base}/releases/{rid}/assets/{aid}",
-    headers={"Authorization": f"token {os.environ['FORGEJO_TOKEN']}"},
+    headers={"Authorization": os.environ["FORGEJO_AUTH_HEADER"]},
     method="DELETE",
 )
 with urllib.request.urlopen(req, timeout=30) as resp:
@@ -492,13 +500,13 @@ PY
   echo "[forgejo] Uploading ${filename} (${size} bytes, sha256=${sha})..."
   encoded_name="$(run_python -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${filename}")"
   curl -fsS --max-time 600 -X POST \
-    -H "Authorization: token ${FORGEJO_TOKEN}" \
+    -H "Authorization: ${FORGEJO_AUTH_HEADER}" \
     -F "attachment=@${filepath}" \
     "${API_BASE}/releases/${RELEASE_ID}/assets?name=${encoded_name}" >/dev/null
   UPLOADED_RECORDS+=("${filename}|${sha}|${size}")
 done
 
-FORGEJO_TOKEN="${FORGEJO_TOKEN}" RELEASE_JSON="${RELEASE_JSON}" run_python - "${API_BASE}" "${RELEASE_ID}" "${PUBLISH}" "${PRERELEASE}" "${EXPECTED_ASSETS[@]}" -- "${UPLOADED_RECORDS[@]}" <<'PY'
+FORGEJO_AUTH_HEADER="${FORGEJO_AUTH_HEADER}" RELEASE_JSON="${RELEASE_JSON}" run_python - "${API_BASE}" "${RELEASE_ID}" "${PUBLISH}" "${PRERELEASE}" "${EXPECTED_ASSETS[@]}" -- "${UPLOADED_RECORDS[@]}" <<'PY'
 import json, os, re, sys, urllib.request
 
 args = sys.argv[1:]
@@ -507,8 +515,7 @@ api_base, rid, publish_flag, prerelease_flag = args[0], args[1], args[2] == "1",
 expected_assets = args[4:sep]
 uploaded_raw = args[sep + 1:]
 
-token = os.environ["FORGEJO_TOKEN"]
-headers = {"Authorization": f"token {token}", "Accept": "application/json"}
+headers = {"Authorization": os.environ["FORGEJO_AUTH_HEADER"], "Accept": "application/json"}
 
 def request_json(method, url, payload=None):
     data = None if payload is None else json.dumps(payload).encode()

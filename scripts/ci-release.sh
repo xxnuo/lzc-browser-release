@@ -239,6 +239,7 @@ if [[ "${ACTION}" == "publish" || "${ACTION}" == "stage" ]]; then
     mkdir -p "${DIST_WORK_DIR}"
 
     python3 - "${RELEASE_REPO_URL}" "${RELEASE_TAG}" "${META_NAME}" "${PLATFORMS}" "${DIST_WORK_DIR}" <<'PY'
+import base64
 import json
 import os
 import pathlib
@@ -250,10 +251,10 @@ import urllib.request
 repo_url, tag, meta_name, platforms_spec, out_dir = sys.argv[1:6]
 
 
-def resolve_optional_token(url_str: str) -> str:
+def resolve_optional_auth_header(url_str: str) -> str:
     env_tok = (os.environ.get("FORGEJO_TOKEN") or "").strip()
     if env_tok:
-        return env_tok
+        return f"token {env_tok}"
     creds = pathlib.Path.home() / ".git-credentials"
     if not creds.is_file():
         return ""
@@ -268,16 +269,22 @@ def resolve_optional_token(url_str: str) -> str:
         cred_netloc = urllib.parse.unquote(parsed.netloc.split("@")[-1])
         cred_host = cred_netloc.rsplit(":", 1)[0] if ":" in cred_netloc else cred_netloc
         if (cred_netloc == target_netloc or cred_host == target_host) and parsed.password:
-            return urllib.parse.unquote(parsed.password)
+            user = urllib.parse.unquote(parsed.username or "")
+            pw = urllib.parse.unquote(parsed.password)
+            is_pat = len(pw) == 40 and all(c in "0123456789abcdef" for c in pw.lower())
+            if user and not is_pat:
+                b64 = base64.b64encode(f"{user}:{pw}".encode("utf-8")).decode("ascii")
+                return f"Basic {b64}"
+            return f"token {pw}"
     return ""
 
 
-token = resolve_optional_token(repo_url)
+auth_header = resolve_optional_auth_header(repo_url)
 json_headers = {"Accept": "application/json"}
 dl_headers = {}
-if token:
-    json_headers["Authorization"] = f"token {token}"
-    dl_headers["Authorization"] = f"token {token}"
+if auth_header:
+    json_headers["Authorization"] = auth_header
+    dl_headers["Authorization"] = auth_header
 
 u = urllib.parse.urlparse(repo_url.rstrip("/"))
 parts = [p for p in u.path.split("/") if p]
@@ -328,7 +335,7 @@ if release is None:
         page += 1
 
 if release is None:
-    auth_hint = "" if token else " (if this is a Draft Release, provide FORGEJO_TOKEN or ~/.git-credentials)"
+    auth_hint = "" if auth_header else " (if this is a Draft Release, provide FORGEJO_TOKEN or ~/.git-credentials)"
     raise SystemExit(f"ERROR: Forgejo release not found for tag '{tag}' at {api_base}{auth_hint}.")
 
 assets = {a["name"]: a for a in get_json(f"{api_base}/releases/{release['id']}/assets")}
