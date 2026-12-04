@@ -4,7 +4,7 @@ Self-contained release tooling, public Ed25519 verification key, Jenkins bootstr
 
 > **Key Management**: This repository contains **ZERO private keys**.
 > - Private signing material (`lzc-update-ed25519.key`, `lzc-browser-release.jks`, `android-keystore.env`) lives in the private repository `http://kompiler.lan:3000/xxnuo/lzc-browser-keys.git`.
-> - Jenkins injects the Ed25519 signing key via Secret Text credential `LZC_UPDATE_SIGNING_KEY` (and `TESTFLIGHT_API_TOKEN` when `TARGET=cos`).
+> - Jenkins injects the Ed25519 signing key via Secret Text credential `LZC_BROWSER_UPDATE_SIGNING_KEY` (mapped to env var `LZC_UPDATE_SIGNING_KEY`, plus `TESTFLIGHT_API_TOKEN` when `TARGET=cos`).
 
 ## Layout
 

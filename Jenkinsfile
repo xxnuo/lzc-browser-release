@@ -44,7 +44,7 @@ pipeline {
                     }
 
                     def creds = [
-                        string(credentialsId: 'LZC_UPDATE_SIGNING_KEY', variable: 'LZC_UPDATE_SIGNING_KEY')
+                        string(credentialsId: 'LZC_BROWSER_UPDATE_SIGNING_KEY', variable: 'LZC_UPDATE_SIGNING_KEY')
                     ]
                     if (params.TARGET == 'cos') {
                         creds << string(credentialsId: 'TESTFLIGHT_API_TOKEN', variable: 'TESTFLIGHT_API_TOKEN')
