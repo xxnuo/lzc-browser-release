@@ -340,12 +340,17 @@ func (m *Manager) ResolveBaseURLs(ctx context.Context, channel string) []string 
 			if !strings.HasPrefix(normalized, "http://") && !strings.HasPrefix(normalized, "https://") {
 				normalized = "https://" + normalized
 			}
-			if _, _, origin, oErr := canonicalOrigin(normalized); oErr == nil {
+			host := ""
+			if _, parsedHost, origin, oErr := canonicalOrigin(normalized); oErr == nil {
+				host = parsedHost
 				m.mu.Lock()
 				m.dynamicOrigins[origin] = struct{}{}
 				m.mu.Unlock()
 			}
-			add(domain)
+			// Keep dl.lazycat.cloud primary when hportal returns its legacy overseas default.
+			if host != "dl.lazycatmicroserver.com" {
+				add(domain)
+			}
 		}
 	}
 	for _, fallback := range DefaultBaseURLs {

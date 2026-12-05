@@ -355,6 +355,28 @@ func TestResolveBaseURLsQueryDlAndFallback(t *testing.T) {
 			t.Fatalf("unexpected fallback URLs for %s: %v", ch, chURLs)
 		}
 	}
+
+	mgrLegacyDl, err := NewManager(Options{
+		AppConfigDir:       filepath.Join(tmpDir, "cfg3"),
+		CacheDir:           filepath.Join(tmpDir, "cache3"),
+		CurrentVersion:     "1.0.0",
+		CurrentVersionCode: 1000000,
+		Platform:           "linux-x64",
+		PublicKeyOverride:  pubB64,
+		DisableAutoCheck:   true,
+		QueryDlDomain: func(ctx context.Context) (string, error) {
+			return "dl.lazycatmicroserver.com", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager legacy dl: %v", err)
+	}
+	defer mgrLegacyDl.Close()
+
+	legacyURLs := mgrLegacyDl.ResolveBaseURLs(context.Background(), ChannelRelease)
+	if len(legacyURLs) != 2 || legacyURLs[0] != "https://dl.lazycat.cloud/lzc-browser" || legacyURLs[1] != "https://dl.lazycatmicroserver.com/lzc-browser" {
+		t.Fatalf("expected dl.lazycat.cloud primary when QueryDlDomain returns legacy default, got %v", legacyURLs)
+	}
 }
 
 func TestManagerCancelMidDownloadAndResume(t *testing.T) {
