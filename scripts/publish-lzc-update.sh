@@ -37,6 +37,7 @@ NOTES_URL=""
 STAGE_ONLY=0
 DRY_RUN=0
 REFRESH_CDN=0
+ALLOW_OVERWRITE="${LZC_ALLOW_OVERWRITE:-0}"
 
 usage() {
   cat <<'EOF'
@@ -69,6 +70,7 @@ Options:
   --notes-url <url>               Optional release notes URL
   --stage-only                    Upload immutable releases/<ch>/<ver>/... only; do NOT update latest/ pointers or install-linux.sh
   --refresh-cdn                   Call testflight.lazycat.cloud CDN refresh once after upload (cos target only)
+  --allow-overwrite               Allow publishing a version <= live cos version (default: disabled; emergency manual repair only)
   --dry-run                       Sign and verify manifests locally and print upload/refresh commands without mutating remote
   -h, --help                      Show this help
 EOF
@@ -163,6 +165,7 @@ while [[ $# -gt 0 ]]; do
     --notes-url) NOTES_URL="$2"; shift 2 ;;
     --stage-only) STAGE_ONLY=1; shift ;;
     --refresh-cdn) REFRESH_CDN=1; shift ;;
+    --allow-overwrite) ALLOW_OVERWRITE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -487,6 +490,7 @@ AAPT2_BIN="$(find_aapt2 || true)"
 declare -A PLAT_MANIFEST=()
 declare -A PLAT_PRIMARY_FILE=()
 declare -A PLAT_AUX_LIST=()
+declare -A PLAT_VC=()
 HAS_LINUX_PLATFORM=0
 
 # Phase 0: Resolve, validate, sign, and verify ALL selected platforms before uploading anything.
@@ -620,6 +624,7 @@ PY
 
   PLAT_MANIFEST["${plat}"]="${p_manifest}"
   PLAT_PRIMARY_FILE["${plat}"]="${p_file}"
+  PLAT_VC["${plat}"]="${p_vc}"
   if [[ "${#p_aux_files[@]}" -gt 0 ]]; then
     PLAT_AUX_LIST["${plat}"]="$(printf '%s\n' "${p_aux_files[@]}")"
   else
@@ -629,6 +634,61 @@ PY
     HAS_LINUX_PLATFORM=1
   fi
 done
+
+if [[ "${TARGET}" == "cos" && "${ALLOW_OVERWRITE}" != "1" ]]; then
+  echo "[publish] Verifying monotonic version against live cos (${BASE_URL}/latest/${CHANNEL}/)..."
+  CHECK_TS="$(date +%s)"
+  for plat in "${PLATFORMS[@]}"; do
+    live_url="${BASE_URL}/latest/${CHANNEL}/${plat}.json?t=${CHECK_TS}"
+    p_vc="${PLAT_VC["${plat}"]}"
+    python3 - "${plat}" "${CHANNEL}" "${VERSION}" "${p_vc}" "${live_url}" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+plat, channel, new_ver, new_vc_str, live_url = sys.argv[1:6]
+new_vc = int(new_vc_str)
+new_tuple = tuple(int(x) for x in new_ver.split("."))
+
+req = urllib.request.Request(live_url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+try:
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        status = getattr(resp, "status", 200)
+        if status != 200:
+            raise SystemExit(f"ERROR: [monotonic] Unexpected HTTP {status} checking {live_url}")
+        live_data = json.loads(resp.read().decode("utf-8"))
+except urllib.error.HTTPError as e:
+    if e.code == 404:
+        print(f"[monotonic] {plat} ({channel}): no existing live manifest (404), allowing initial publish {new_ver}.")
+        sys.exit(0)
+    body = e.read().decode("utf-8", errors="replace")
+    raise SystemExit(f"ERROR: [monotonic] HTTP {e.code} checking {live_url}: {body[:200]}")
+except Exception as e:
+    raise SystemExit(f"ERROR: [monotonic] Network/parse error checking {live_url}: {e}")
+
+live_ver = str(live_data.get("version") or "").strip()
+live_vc_raw = live_data.get("versionCode")
+if not live_ver or live_vc_raw is None:
+    raise SystemExit(f"ERROR: [monotonic] Invalid live manifest at {live_url}: missing version or versionCode")
+
+live_vc = int(live_vc_raw)
+live_tuple = tuple(int(x) for x in live_ver.split("."))
+
+if not (new_tuple > live_tuple and new_vc > live_vc):
+    raise SystemExit(
+        f"ERROR: [monotonic] {plat} ({channel}) candidate version {new_ver} (versionCode={new_vc}) "
+        f"does not strictly exceed live cos version {live_ver} (versionCode={live_vc}). "
+        f"Run './scripts/bump-and-tag.sh --channel {channel} --bump patch|minor|major --push' "
+        f"before building a new release (or pass --allow-overwrite only for emergency repair)."
+    )
+
+print(f"[monotonic] OK {plat} ({channel}): {live_ver} ({live_vc}) -> {new_ver} ({new_vc})")
+PY
+  done
+elif [[ "${TARGET}" == "cos" && "${ALLOW_OVERWRITE}" == "1" ]]; then
+  echo "[warn] [monotonic] --allow-overwrite / LZC_ALLOW_OVERWRITE=1 enabled; skipping live cos version check." >&2
+fi
 
 # Phase 1: Upload immutable versioned artifacts and manifests for ALL platforms.
 echo "[publish] Phase 1: Uploading immutable release artifacts (target=${TARGET}, channel=${CHANNEL}, version=${VERSION})..."
