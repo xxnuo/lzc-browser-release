@@ -22,9 +22,10 @@ pipeline {
             choices: [
                 '完整发布 (上传包并立即生效)',
                 '调整灰度或回滚 (仅切更新指针)',
-                '仅上传暂存 (不对外生效)'
+                '仅上传暂存 (不对外生效)',
+                '清理测试渠道 (仅 nightly/beta)'
             ],
-            description: 'publish: 传包并生效；promote: 仅改灰度/强更或回滚指针；stage: 仅传包不对外生效'
+            description: 'publish: 传包并生效；promote: 仅改灰度/强更或回滚指针；stage: 仅传包不对外生效；purge: 清理指定测试渠道 (仅允许 nightly/beta，严禁清理 release)'
         )
         choice(
             name: 'VERSION_SELECT',
@@ -67,10 +68,12 @@ pipeline {
                         action = 'promote'
                     } else if (params.ACTION.contains('暂存') || params.ACTION.contains('stage')) {
                         action = 'stage'
+                    } else if (params.ACTION.contains('清理') || params.ACTION.contains('purge')) {
+                        action = 'purge'
                     }
                     def versionSelect = (params.VERSION_SELECT.contains('上一版') || params.VERSION_SELECT.contains('prev')) ? 'prev' : 'latest'
                     def rawTag = (params.RELEASE_TAG ?: '').trim()
-                    def channel = rawTag ? 'auto' : params.CHANNEL
+                    def channel = (action == 'purge') ? params.CHANNEL : (rawTag ? 'auto' : params.CHANNEL)
                     def rollout = (params.ROLLOUT_PERCENT ?: '100').trim()
 
                     def creds = [

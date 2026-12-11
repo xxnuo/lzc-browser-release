@@ -60,7 +60,7 @@ Options:
   --channel <ch>               Channel: nightly | beta | release (default: nightly)
   --all-channels               Trigger corp publish for all 3 channels (nightly, beta, release)
                                using VERSION_SELECT=latest (mutually exclusive with --tag)
-  --action <act>               publish | promote | stage (default: publish)
+  --action <act>               publish | promote | stage | purge (default: publish)
   --version-select <sel>       latest | prev (default: latest)
   --rollout <0..100>           Rollout percentage (default: 100)
   --tag <tag>                  Optional explicit Forgejo release tag (default: empty = auto-select)
@@ -145,8 +145,9 @@ case "${ACTION,,}" in
   publish) ACTION="publish" ;;
   promote) ACTION="promote" ;;
   stage) ACTION="stage" ;;
+  purge) ACTION="purge" ;;
   *)
-    echo "ERROR: Invalid --action '${ACTION}', expected publish|promote|stage." >&2
+    echo "ERROR: Invalid --action '${ACTION}', expected publish|promote|stage|purge." >&2
     exit 2
     ;;
 esac
@@ -172,9 +173,18 @@ fi
 
 CHANNELS_TO_RUN=()
 if [[ "${ALL_CHANNELS}" -eq 1 ]]; then
+  if [[ "${ACTION}" == "purge" ]]; then
+    echo "ERROR: --action purge cannot be combined with --all-channels." >&2
+    exit 2
+  fi
   CHANNELS_TO_RUN=(nightly beta release)
 else
   CHANNELS_TO_RUN=("$(normalize_channel "${CHANNEL}")")
+fi
+
+if [[ "${ACTION}" == "purge" && "${CHANNELS_TO_RUN[0]}" == "release" ]]; then
+  echo "ERROR: --action purge only allows nightly or beta channel (refusing release)." >&2
+  exit 2
 fi
 
 # Map CLI values to exact Jenkinsfile choice strings.
@@ -187,6 +197,7 @@ case "${ACTION}" in
   publish) JENKINS_ACTION="完整发布 (上传包并立即生效)" ;;
   promote) JENKINS_ACTION="调整灰度或回滚 (仅切更新指针)" ;;
   stage) JENKINS_ACTION="仅上传暂存 (不对外生效)" ;;
+  purge) JENKINS_ACTION="清理测试渠道 (仅 nightly/beta)" ;;
 esac
 
 case "${VERSION_SELECT}" in

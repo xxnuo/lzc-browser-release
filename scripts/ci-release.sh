@@ -30,7 +30,7 @@ Usage:
 
 Unified CI release entrypoint driven by environment variables (Jenkins or local):
   TARGET                       corp | cos (default: corp)
-  ACTION                       publish | stage | promote (default: publish)
+  ACTION                       publish | stage | promote | purge (default: publish)
   CHANNEL                      auto | release | beta | nightly (default: auto)
   VERSION_SELECT               latest | prev (auto-select tag from Forgejo when RELEASE_TAG/VERSION empty; default: latest)
   RELEASE_TAG                  Forgejo release tag (e.g. lzc-v1.0.0, lzc-v1.0.0-nightly.20261204)
@@ -93,9 +93,9 @@ case "${TARGET}" in
 esac
 
 case "${ACTION}" in
-  publish|stage|promote) ;;
+  publish|stage|promote|purge) ;;
   *)
-    echo "ERROR: Invalid ACTION '${ACTION}', expected publish|stage|promote." >&2
+    echo "ERROR: Invalid ACTION '${ACTION}', expected publish|stage|promote|purge." >&2
     exit 2
     ;;
 esac
@@ -111,6 +111,111 @@ esac
 CHANNEL="$(normalize_channel "${CHANNEL}")"
 RELEASE_REPO_URL="${RELEASE_REPO_URL%.git}"
 RELEASE_REPO_URL="${RELEASE_REPO_URL%/}"
+
+# Handle ACTION=purge early (never requires Forgejo download, signing key, or lzc-manifest-tool).
+if [[ "${ACTION}" == "purge" ]]; then
+  if [[ "${CHANNEL}" != "nightly" && "${CHANNEL}" != "beta" ]]; then
+    echo "ERROR: ACTION=purge only allows CHANNEL=nightly or CHANNEL=beta (got '${CHANNEL}'); refusing to purge release." >&2
+    exit 2
+  fi
+
+  BASE_URL="${LZC_BASE_URL:-}"
+  if [[ -z "${BASE_URL}" ]]; then
+    if [[ "${TARGET}" == "corp" ]]; then
+      BASE_URL="http://dl.corp.linakesi.cn/lzc-browser"
+    else
+      BASE_URL="https://dl.lazycat.cloud/lzc-browser"
+    fi
+  fi
+  BASE_URL="${BASE_URL%/}"
+
+  echo "[ci-release] Purge configuration:"
+  echo "  TARGET:   ${TARGET}"
+  echo "  CHANNEL:  ${CHANNEL}"
+  echo "  DRY_RUN:  ${DRY_RUN}"
+  echo "  BASE_URL: ${BASE_URL}"
+
+  if [[ "${TARGET}" == "cos" ]]; then
+    COS_BUCKET="${LZC_COS_BUCKET:-cos://lzc-download-1301583638/lzc-browser}"
+    COS_BUCKET="${COS_BUCKET%/}"
+    if ! is_true "${DRY_RUN}" && ! command -v coscli >/dev/null 2>&1; then
+      echo "ERROR: coscli not found in PATH (required for TARGET=cos)." >&2
+      exit 1
+    fi
+
+    for sub in "releases/${CHANNEL}/" "latest/${CHANNEL}/"; do
+      cos_prefix="${COS_BUCKET}/${sub}"
+      if is_true "${DRY_RUN}"; then
+        echo "[dry-run] coscli rm ${cos_prefix} -r -f"
+      else
+        echo "[purge] Removing ${cos_prefix}..."
+        coscli rm "${cos_prefix}" -r -f
+      fi
+    done
+
+    CDN_PAYLOAD='{"Dirs":[{"Url":"https://dl.lazycat.cloud/lzc-browser/latest"},{"Url":"https://dl.lazycatcloud.com/lzc-browser/latest"},{"Url":"https://dl.lazycatmicroserver.com/lzc-browser/latest"}]}'
+    if is_true "${DRY_RUN}"; then
+      echo "[dry-run] POST https://testflight.lazycat.cloud/api/cdn/refresh payload=${CDN_PAYLOAD}"
+    elif [[ -n "${TESTFLIGHT_API_TOKEN:-}" ]]; then
+      echo "[purge] Refreshing CDN cache..."
+      curl -fsS -X POST \
+        -H 'Content-Type: application/json' \
+        -H "Authorization: Bearer ${TESTFLIGHT_API_TOKEN}" \
+        'https://testflight.lazycat.cloud/api/cdn/refresh' \
+        --data-raw "${CDN_PAYLOAD}"
+      echo ""
+    else
+      echo "[warn] TESTFLIGHT_API_TOKEN is empty; skipping CDN refresh." >&2
+    fi
+
+    if ! is_true "${DRY_RUN}"; then
+      probe_url="${BASE_URL}/latest/${CHANNEL}/linux-x64.json?t=$(date +%s)"
+      probe_code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "${probe_url}" || echo 000)"
+      echo "[purge] Live probe ${probe_url} -> HTTP ${probe_code}"
+    fi
+  else
+    REMOTE_DIR="${LZC_CORP_REMOTE_DIR:-/mnt/dl/lzc-browser}"
+    REMOTE_DIR="${REMOTE_DIR%/}"
+    if [[ -z "${REMOTE_DIR}" || "${REMOTE_DIR}" == "/" ]]; then
+      echo "ERROR: Refusing unsafe LZC_CORP_REMOTE_DIR='${REMOTE_DIR}'." >&2
+      exit 2
+    fi
+
+    SSH_DEST="${LZC_CORP_SSH_DEST:-root@192.168.1.189}"
+    SSH_PORT="${LZC_CORP_SSH_PORT:-2022}"
+    USE_LOCAL=0
+    if [[ "${LZC_CORP_FORCE_SSH:-0}" != "1" ]]; then
+      if [[ -d "${REMOTE_DIR}" && -w "${REMOTE_DIR}" ]]; then
+        USE_LOCAL=1
+      elif [[ ! -d "${REMOTE_DIR}" && -d "$(dirname "${REMOTE_DIR}")" && -w "$(dirname "${REMOTE_DIR}")" ]]; then
+        USE_LOCAL=1
+      fi
+    fi
+
+    rel_ch_dir="${REMOTE_DIR}/releases/${CHANNEL}"
+    lat_ch_dir="${REMOTE_DIR}/latest/${CHANNEL}"
+    if [[ "${USE_LOCAL}" -eq 1 ]]; then
+      if is_true "${DRY_RUN}"; then
+        echo "[dry-run] rm -rf -- ${rel_ch_dir} ${lat_ch_dir}"
+      else
+        echo "[purge] Removing local corp dirs: ${rel_ch_dir} ${lat_ch_dir}"
+        rm -rf -- "${rel_ch_dir}" "${lat_ch_dir}"
+      fi
+    else
+      printf -v q_rel '%q' "${rel_ch_dir}"
+      printf -v q_lat '%q' "${lat_ch_dir}"
+      if is_true "${DRY_RUN}"; then
+        echo "[dry-run] ssh -p ${SSH_PORT} ${SSH_DEST} rm -rf -- ${q_rel} ${q_lat}"
+      else
+        echo "[purge] Removing remote corp dirs via ssh: ${rel_ch_dir} ${lat_ch_dir}"
+        ssh -p "${SSH_PORT}" "${SSH_DEST}" "rm -rf -- ${q_rel} ${q_lat}"
+      fi
+    fi
+  fi
+
+  echo "[ci-release] Purge completed successfully."
+  exit 0
+fi
 
 # Detect tag from TAG_NAME / GIT_BRANCH when RELEASE_TAG is omitted.
 if [[ -z "${RELEASE_TAG}" ]]; then
