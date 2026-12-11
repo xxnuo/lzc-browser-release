@@ -17,6 +17,7 @@ CLEAR_MIN_REQUIRED_VERSION="${CLEAR_MIN_REQUIRED_VERSION:-false}"
 NOTES_ZH="${NOTES_ZH:-}"
 NOTES_EN="${NOTES_EN:-}"
 DRY_RUN="${DRY_RUN:-false}"
+KEEP_VERSIONS="${KEEP_VERSIONS:-${LZC_KEEP_VERSIONS:-}}"
 USE_WORKSPACE_DIST="${USE_WORKSPACE_DIST:-false}"
 RELEASE_REPO_URL="${RELEASE_REPO_URL:-http://kompiler.lan:3000/xxnuo/lzc-browser-release}"
 LZC_BROWSER_UPDATE_SIGNING_KEY="${LZC_BROWSER_UPDATE_SIGNING_KEY:-}"
@@ -40,6 +41,7 @@ Unified CI release entrypoint driven by environment variables (Jenkins or local)
   CLEAR_MIN_REQUIRED_VERSION   true | false (promote only, default: false)
   NOTES_ZH / NOTES_EN          Optional release notes
   DRY_RUN                      true | false (default: false)
+  KEEP_VERSIONS                Override kept versions per channel (default: 1 for cos, 3 for corp; 0 disables pruning)
   USE_WORKSPACE_DIST           true | false (use local dist/release or WORK_DIST_DIR instead of Forgejo download)
   WORK_DIST_DIR                Optional local artifacts directory when USE_WORKSPACE_DIST=true
   RELEASE_REPO_URL             Forgejo release repo URL (default: http://kompiler.lan:3000/xxnuo/lzc-browser-release)
@@ -612,6 +614,9 @@ if [[ "${ACTION}" == "publish" || "${ACTION}" == "stage" ]]; then
   if [[ -n "${ROLLOUT_PERCENT}" ]]; then
     ARGS+=(--rollout "${ROLLOUT_PERCENT}")
   fi
+  if [[ -n "${KEEP_VERSIONS}" ]]; then
+    ARGS+=(--keep-versions "${KEEP_VERSIONS}")
+  fi
   if [[ "${PLATFORMS}" == "all" ]]; then
     ARGS+=(--all-platforms)
   else
@@ -655,6 +660,9 @@ else
   )
   if [[ -n "${ROLLOUT_PERCENT}" ]]; then
     ARGS+=(--rollout "${ROLLOUT_PERCENT}")
+  fi
+  if [[ -n "${KEEP_VERSIONS}" ]]; then
+    ARGS+=(--keep-versions "${KEEP_VERSIONS}")
   fi
   if [[ -n "${MIN_REQUIRED_VERSION}" ]]; then
     ARGS+=(--min-required-version "${MIN_REQUIRED_VERSION}")

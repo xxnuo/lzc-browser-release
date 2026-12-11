@@ -38,6 +38,7 @@ STAGE_ONLY=0
 DRY_RUN=0
 REFRESH_CDN=0
 ALLOW_OVERWRITE="${LZC_ALLOW_OVERWRITE:-0}"
+KEEP_VERSIONS="${LZC_KEEP_VERSIONS:-}"
 
 usage() {
   cat <<'EOF'
@@ -70,6 +71,7 @@ Options:
   --notes-url <url>               Optional release notes URL
   --stage-only                    Upload immutable releases/<ch>/<ver>/... only; do NOT update latest/ pointers or install-linux.sh
   --refresh-cdn                   Call testflight.lazycat.cloud CDN refresh once after upload (cos target only)
+  --keep-versions <N>             Keep latest N versions in releases/<ch>/ after publish (default: 1 for cos, 3 for corp; 0 disables pruning)
   --allow-overwrite               Allow publishing a version <= live cos version (default: disabled; emergency manual repair only)
   --dry-run                       Sign and verify manifests locally and print upload/refresh commands without mutating remote
   -h, --help                      Show this help
@@ -165,6 +167,7 @@ while [[ $# -gt 0 ]]; do
     --notes-url) NOTES_URL="$2"; shift 2 ;;
     --stage-only) STAGE_ONLY=1; shift ;;
     --refresh-cdn) REFRESH_CDN=1; shift ;;
+    --keep-versions) KEEP_VERSIONS="$2"; shift 2 ;;
     --allow-overwrite) ALLOW_OVERWRITE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -179,6 +182,18 @@ case "${TARGET}" in
     exit 2
     ;;
 esac
+
+if [[ -z "${KEEP_VERSIONS}" ]]; then
+  if [[ "${TARGET}" == "cos" ]]; then
+    KEEP_VERSIONS=1
+  else
+    KEEP_VERSIONS=3
+  fi
+fi
+if [[ ! "${KEEP_VERSIONS}" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: Invalid --keep-versions '${KEEP_VERSIONS}', expected non-negative integer." >&2
+  exit 2
+fi
 
 if [[ "${PLATFORM}" == "all" ]]; then
   ALL_PLATFORMS=1
@@ -485,6 +500,238 @@ upload_file() {
   fi
 }
 
+prune_old_releases() {
+  echo "[prune] Checking historical versions in releases/${CHANNEL}/ (target=${TARGET}, keep=${KEEP_VERSIONS})..."
+
+  local prune_dir="${TMP_DIR}/prune"
+  mkdir -p "${prune_dir}/latest"
+
+  local discovered_raw=""
+  local protected_raw="${VERSION}"
+
+  if [[ "${TARGET}" == "cos" ]]; then
+    if ! command -v coscli >/dev/null 2>&1; then
+      echo "[prune] coscli not found; skipping remote COS retention cleanup."
+      return 0
+    fi
+
+    local cos_ls_out=""
+    if ! cos_ls_out="$(coscli ls "${COS_BUCKET}/releases/${CHANNEL}/" -r 2>/dev/null)"; then
+      echo "[warn] [prune] Failed to list ${COS_BUCKET}/releases/${CHANNEL}/; skipping cleanup." >&2
+      return 0
+    fi
+    discovered_raw="$(python3 -c '
+import re, sys
+ch = sys.argv[1]
+pat = re.compile(rf"releases/{re.escape(ch)}/(\d+\.\d+\.\d+)/")
+vers = {m.group(1) for line in sys.stdin if (m := pat.search(line))}
+for v in sorted(vers):
+    print(v)
+' "${CHANNEL}" <<< "${cos_ls_out}")"
+
+    local latest_ls_out=""
+    if latest_ls_out="$(coscli ls "${COS_BUCKET}/latest/${CHANNEL}/" 2>/dev/null)"; then
+      local latest_keys=()
+      mapfile -t latest_keys < <(python3 -c '
+import re, sys
+ch = sys.argv[1]
+pat = re.compile(rf"(?:^|[\s|/])(?:latest/{re.escape(ch)}/)?([a-z0-9-]+\.json)\b")
+seen = set()
+for line in sys.stdin:
+    m = pat.search(line)
+    if m and m.group(1) not in seen:
+        seen.add(m.group(1))
+        print(m.group(1))
+' "${CHANNEL}" <<< "${latest_ls_out}")
+      local k
+      for k in "${latest_keys[@]}"; do
+        if coscli cp "${COS_BUCKET}/latest/${CHANNEL}/${k}" "${prune_dir}/latest/${k}" >/dev/null 2>&1; then
+          local ref_v=""
+          ref_v="$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1], encoding="utf-8")).get("version") or "").strip())' "${prune_dir}/latest/${k}" 2>/dev/null || true)"
+          [[ -n "${ref_v}" ]] && protected_raw+=$'\n'"${ref_v}"
+        else
+          echo "[warn] [prune] Failed to read ${COS_BUCKET}/latest/${CHANNEL}/${k}; skipping cleanup to stay safe." >&2
+          return 0
+        fi
+      done
+    else
+      local http_refs=""
+      if ! http_refs="$(python3 - "${BASE_URL}" "${CHANNEL}" <<'PY'
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+base_url, ch = sys.argv[1:3]
+ts = int(time.time())
+plats = (
+    "linux-x64", "linux-arm64",
+    "android-arm64", "android-arm", "android-x64", "android-x86",
+    "win-x64", "win-x86", "win-arm64",
+    "mac-arm64", "mac-x64", "mac-universal",
+)
+for p in plats:
+    url = f"{base_url}/latest/{ch}/{p}.json?t={ts}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if getattr(resp, "status", 200) != 200:
+                raise SystemExit(1)
+            v = str(json.loads(resp.read().decode("utf-8")).get("version") or "").strip()
+            if v:
+                print(v)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            continue
+        raise SystemExit(1)
+    except Exception:
+        raise SystemExit(1)
+PY
+)"; then
+        echo "[warn] [prune] Failed to query live latest/${CHANNEL} manifests; skipping cleanup to stay safe." >&2
+        return 0
+      fi
+      [[ -n "${http_refs}" ]] && protected_raw+=$'\n'"${http_refs}"
+    fi
+
+  elif [[ "${CORP_LOCAL_WRITE}" -eq 1 ]]; then
+    local ch_rel_dir="${REMOTE_DIR}/releases/${CHANNEL}"
+    if [[ -d "${ch_rel_dir}" ]]; then
+      discovered_raw="$(find "${ch_rel_dir}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+    fi
+    local ch_latest_dir="${REMOTE_DIR}/latest/${CHANNEL}"
+    if [[ -d "${ch_latest_dir}" ]]; then
+      local local_refs=""
+      local_refs="$(python3 - "${ch_latest_dir}" <<'PY'
+import glob
+import json
+import os
+import sys
+
+for p in glob.glob(os.path.join(sys.argv[1], "*.json")):
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            v = str(json.load(f).get("version") or "").strip()
+        if v:
+            print(v)
+    except Exception:
+        sys.exit(1)
+PY
+)" || {
+        echo "[warn] [prune] Failed to parse ${ch_latest_dir}/*.json; skipping cleanup to stay safe." >&2
+        return 0
+      }
+      [[ -n "${local_refs}" ]] && protected_raw+=$'\n'"${local_refs}"
+    fi
+
+  else
+    local q_ch_rel q_ch_latest
+    printf -v q_ch_rel '%q' "${REMOTE_DIR}/releases/${CHANNEL}"
+    printf -v q_ch_latest '%q' "${REMOTE_DIR}/latest/${CHANNEL}"
+    local ssh_opts=(-p "${SSH_PORT}")
+    [[ "${DRY_RUN}" -eq 1 ]] && ssh_opts+=(-o BatchMode=yes -o ConnectTimeout=5)
+
+    if ! discovered_raw="$(ssh "${ssh_opts[@]}" "${SSH_DEST}" "if [ -d ${q_ch_rel} ]; then ls -1 ${q_ch_rel}; fi" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true)"; then
+      echo "[warn] [prune] Failed to list remote ${REMOTE_DIR}/releases/${CHANNEL}; skipping cleanup." >&2
+      return 0
+    fi
+    local ssh_refs=""
+    if ! ssh_refs="$(ssh "${ssh_opts[@]}" "${SSH_DEST}" "if [ -d ${q_ch_latest} ]; then python3 -c 'import glob,json,os,sys; [print(json.load(open(p)).get(\"version\",\"\")) for p in glob.glob(os.path.join(sys.argv[1],\"*.json\"))]' ${q_ch_latest}; fi" 2>/dev/null)"; then
+      echo "[warn] [prune] Failed to read remote ${REMOTE_DIR}/latest/${CHANNEL}/*.json; skipping cleanup to stay safe." >&2
+      return 0
+    fi
+    [[ -n "${ssh_refs}" ]] && protected_raw+=$'\n'"${ssh_refs}"
+  fi
+
+  local plan_lines=()
+  mapfile -t plan_lines < <(python3 - "${KEEP_VERSIONS}" "${discovered_raw}" "${protected_raw}" <<'PY'
+import re
+import sys
+
+keep_n = int(sys.argv[1])
+disc_raw, prot_raw = sys.argv[2], sys.argv[3]
+ver_re = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+def parse_set(raw):
+    out = set()
+    for line in raw.splitlines():
+        v = line.strip()
+        if ver_re.match(v):
+            out.add(v)
+    return out
+
+discovered = parse_set(disc_raw)
+protected = parse_set(prot_raw)
+all_vers = sorted(
+    discovered | protected,
+    key=lambda v: tuple(int(x) for x in v.split(".")),
+    reverse=True,
+)
+
+for idx, v in enumerate(all_vers):
+    if idx < keep_n:
+        print(f"KEEP_RETAIN\t{v}")
+    elif v not in discovered:
+        continue
+    elif v in protected:
+        print(f"KEEP_PROTECTED\t{v}")
+    else:
+        print(f"DELETE\t{v}")
+PY
+  )
+
+  local deleted=0
+  local line action ver
+  for line in "${plan_lines[@]}"; do
+    action="${line%%$'\t'*}"
+    ver="${line#*$'\t'}"
+    case "${action}" in
+      KEEP_PROTECTED)
+        echo "[prune] Keeping releases/${CHANNEL}/${ver} (still referenced by live latest/${CHANNEL} manifests)"
+        ;;
+      DELETE)
+        if [[ ! "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "[warn] [prune] Refusing to delete invalid version string '${ver}'" >&2
+          continue
+        fi
+        if [[ "${TARGET}" == "cos" ]]; then
+          local cos_ver_prefix="${COS_BUCKET}/releases/${CHANNEL}/${ver}/"
+          if [[ "${DRY_RUN}" -eq 1 ]]; then
+            echo "[dry-run] coscli rm ${cos_ver_prefix} -r -f"
+          else
+            echo "[prune] Removing old COS release: ${cos_ver_prefix}"
+            coscli rm "${cos_ver_prefix}" -r -f
+          fi
+        elif [[ "${CORP_LOCAL_WRITE}" -eq 1 ]]; then
+          local old_dir="${REMOTE_DIR}/releases/${CHANNEL}/${ver}"
+          if [[ "${DRY_RUN}" -eq 1 ]]; then
+            echo "[dry-run] rm -rf -- ${old_dir}"
+          else
+            echo "[prune] Removing old corp release: ${old_dir}"
+            rm -rf -- "${old_dir}"
+          fi
+        else
+          local old_dir="${REMOTE_DIR}/releases/${CHANNEL}/${ver}"
+          local q_old_dir
+          printf -v q_old_dir '%q' "${old_dir}"
+          if [[ "${DRY_RUN}" -eq 1 ]]; then
+            echo "[dry-run] ssh -p ${SSH_PORT} ${SSH_DEST} rm -rf -- ${q_old_dir}"
+          else
+            echo "[prune] Removing old corp release: ${old_dir}"
+            ssh -p "${SSH_PORT}" "${SSH_DEST}" "rm -rf -- ${q_old_dir}"
+          fi
+        fi
+        deleted=$((deleted + 1))
+        ;;
+    esac
+  done
+
+  if [[ "${deleted}" -eq 0 ]]; then
+    echo "[prune] Nothing to remove in releases/${CHANNEL}/ (keep=${KEEP_VERSIONS})."
+  fi
+}
+
 AAPT2_BIN="$(find_aapt2 || true)"
 
 declare -A PLAT_MANIFEST=()
@@ -749,6 +996,13 @@ else
         echo "[warn] --refresh-cdn set but TESTFLIGHT_API_TOKEN is empty; skipping." >&2
       fi
     fi
+  fi
+
+  # Phase 3: Prune old versions beyond KEEP_VERSIONS (never delete versions referenced by live latest/<ch>/*.json).
+  if [[ "${KEEP_VERSIONS}" -gt 0 ]]; then
+    prune_old_releases
+  else
+    echo "[prune] Disabled (--keep-versions=0); keeping all historical versions."
   fi
 fi
 
